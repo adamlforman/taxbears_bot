@@ -3,6 +3,7 @@ import { ConnectionEvent } from "./connectionEvent.mjs";
 import { createRequire } from "module";
 const require = createRequire(import.meta.url);
 const { Client, Events, GatewayIntentBits, Partials, TextChannel } = require('discord.js');
+const util = require('util')
 
 export default class TaxBot {
   constructor() {
@@ -252,11 +253,21 @@ function mtgCard(args, channel) {
   const errorMessage =
     "An unexpected error occurred retrieving the card image: ";
 
+  let rawSearch = false;
+  while (args[0] && args[0].startsWith("-")) {
+    let flag = args.shift();
+    switch (flag) {
+      case "-r":
+      case "--raw":
+        rawSearch = true;
+    }
+  }
+
   let foundCard = false;
 
   // use promises to send a "searching..." message
   // if the fetch takes more than 1 second
-  const cardPromise = getMtgCardUrlByName(args);
+  const cardPromise = rawSearch ? getMtgCardRawSearch(args) : getMtgCardUrlFuzzyNameMatch(args);
   const delayPromise = new Promise((resolve) => {
     setTimeout(resolve, 1000);
   });
@@ -333,7 +344,7 @@ function parseConnectionEvents(args, events) {
 const byNameUrl = "https://api.scryfall.com/cards/named?format=image&fuzzy=";
 const byNameBacksideUrl =
   "https://api.scryfall.com/cards/named?format=image&face=back&fuzzy=";
-const searchApiUrl = "https://api.scryfall.com/cards/search?q=name:";
+const nameSearchApiUrl = "https://api.scryfall.com/cards/search?q=name:";
 const maxDisambiguationOptions = 10;
 
 /**
@@ -341,7 +352,7 @@ const maxDisambiguationOptions = 10;
  * retrieve a URL for an image of the card
  * @param {string} cardArgs The name of the card, a a string array
  */
-async function getMtgCardUrlByName(cardArgs) {
+async function getMtgCardUrlFuzzyNameMatch(cardArgs) {
   const formattedArgs = cardArgs.join("+");
   const humanReadableArgs = "`" + cardArgs.join(" ") + "`";
 
@@ -371,7 +382,7 @@ async function getMtgCardUrlByName(cardArgs) {
   }
 
   // Use the "Search" API to find all potential matches.
-  let searchUrl = searchApiUrl + formattedArgs;
+  let searchUrl = nameSearchApiUrl + formattedArgs;
   const searchPromise = await fetch(searchUrl);
   const searchJson = await searchPromise.json();
   let foundNames = searchJson.data.map((card) => card.name);
@@ -400,6 +411,55 @@ async function getMtgCardUrlByName(cardArgs) {
   );
 }
 
+const rawSearchApiUrl = "https://api.scryfall.com/cards/search?q=";
+const rawSearchHumanUrl = "https://www.scryfall.com/search?q=";
+
+/**
+ * Given the whole, exact name of a Magic, the Gathering card,
+ * retrieve a URL for an image of the card
+ * @param {string} cardArgs The name of the card, a a string array
+ */
+async function getMtgCardRawSearch(cardArgs) {
+  const joinedArgs = encodeURIComponent(cardArgs.join(" "));
+  const humanReadableArgs = "`" + cardArgs.join(" ") + "`";
+
+  console.log(`Searching for ${rawSearchApiUrl + joinedArgs}`);
+
+  // Use the "Search" API to find all potential matches.
+  const searchPromise = await fetch(rawSearchApiUrl + joinedArgs);
+  const searchJson = await searchPromise.json();
+
+  const found = searchJson.data;
+  console.log(`found ${found.length} objects`);
+  console.log(`found: ${found}`);
+  if (found.length == 1) {
+    return found[0].scryfall_uri;
+  }
+
+  let example = found[0];
+  console.log(util.inspect(example, { showHidden: false, depth: null, colors: true }));
+  console.log(`[${example.name}](<${example.scryfall_uri}>)`);
+
+  // If we have too many options to show, truncate them.
+  const length = found.length;
+  let numFound = length;
+  let numExtra = null;
+  if (length > maxDisambiguationOptions) {
+    numExtra = length - maxDisambiguationOptions;
+    found.splice(/*start=*/ maxDisambiguationOptions, /*deleteCount=*/ Infinity);
+  }
+
+  let result = (
+    `I found ${numFound} cards matching ${humanReadableArgs}:\n` +
+    `${found.map((card) => `* [${card.name}](<${card.scryfall_uri}>)`).join("\n")}\n` +
+    `${numExtra ? `* ... and ${numExtra} more\n` : ''}` +
+    `\n` +
+    `See full results [on Scryfall](<${rawSearchHumanUrl + joinedArgs}>)`
+  );
+  console.log(result);
+  return result;
+}
+
 const echoGuide = {
   name: "echo",
   shortDescription: `Echoes the given text back to you`,
@@ -418,6 +478,13 @@ const mtgGuide = {
   shortDescription: "Finds an image of a Magic: the Gathering card by name",
   synonyms: ["mtg", "mtgcard"],
   synopsis: `mtg CARDNAME`,
+  flags: {
+    name: "--raw",
+    shortName: "-r",
+    description:
+      "Treats CARDNAME as a raw Scryfall API query instead of the default fuzzy name match. \n" +
+      "\tSee query syntax documentation at <https://scryfall.com/docs/syntax>.",
+  },
   description:
     "Responds with an image of the Magic: the Gathering card most closely matching CARDNAME. \n" +
     "\tIf a single card cannot be determined by the given name, will fail and respond with an error message. " +
